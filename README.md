@@ -96,7 +96,7 @@ On the client: keep a running count of chunks received, and on reconnect call `G
 - **Producer runs independently of the HTTP connection.** `ResumableStream.start()` launches the producer as a background `asyncio.Task`. If the client disconnects, the task keeps writing chunks to Redis — it isn't tied to the request lifecycle.
 - **Chunks are buffered in a Redis list**, one entry per chunk, with a pub/sub channel used to wake up waiting consumers instead of pure polling.
 - **Resuming replays from an index**, not a byte offset — pass how many chunks you've already seen (`after`) and get everything since, then keep streaming until done.
-- **Disconnect isn't cancel.** A dropped HTTP connection stops a consumer, not the producer. Call `stop_conversation_stream()` to actually cancel generation (e.g. a user-pressed stop button).
+- **Disconnect isn't cancel.** A dropped HTTP connection stops a consumer, not the producer. Call `stop_conversation_stream()` to actually cancel generation (e.g. a user-pressed stop button) — it closes the producer's async generator via `aclose()`, so anything the producer holds open (an LLM stream, a CrewAI run) gets torn down too, not just the Redis relay.
 - **`ActiveStreamRegistry`** maps a `conversation_id` to whatever `stream_id` is currently running, so your resume/stop endpoints don't need the client to remember stream IDs across page loads.
 
 ## Framework recipes
@@ -124,7 +124,7 @@ async def producer():
         yield chunk
 ```
 
-> As of CrewAI's current release, `CrewStreamingOutput` has no `aclose()`/`cancel()` ([crewAIInc/crewAI#5312](https://github.com/crewAIInc/crewAI/issues/5312)). `stop_conversation_stream()` will correctly stop relaying chunks to your client, but the underlying crew run keeps consuming tokens/compute until CrewAI ships that fix.
+> `stop_conversation_stream()` closes the underlying producer generator, so on CrewAI >= 1.14.1 (which added `aclose()` to `CrewStreamingOutput`, see [crewAIInc/crewAI#5312](https://github.com/crewAIInc/crewAI/issues/5312)) this actually cancels the crew run, not just the client-facing stream.
 
 ### AG-UI protocol
 

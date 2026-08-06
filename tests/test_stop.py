@@ -39,3 +39,27 @@ async def test_stop_mid_produce_halts_further_chunks(stream, stop):
 
     assert received == ["a"]
     assert await stream.status("s-stop") == "done"
+
+
+@pytest.mark.asyncio
+async def test_stop_closes_producer_generator(stream, stop):
+    closed = []
+
+    async def producer():
+        try:
+            yield "a"
+            await asyncio.sleep(0.05)
+            yield "b"
+        finally:
+            closed.append(True)
+
+    agen = await stream.start("s-aclose", producer)
+    received = []
+    async for chunk in agen:
+        received.append(chunk)
+        if chunk == "a":
+            await stop.request_stop("s-aclose")
+
+    await asyncio.sleep(0.05)
+    assert received == ["a"]
+    assert closed == [True]

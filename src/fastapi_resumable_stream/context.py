@@ -116,8 +116,9 @@ class ResumableStream:
         state_key = self._state_key(stream_id)
         buf_key = self._buf_key(stream_id)
         channel = self._channel(stream_id)
+        agen = producer()
         try:
-            async for chunk in producer():
+            async for chunk in agen:
                 if await self._stop.is_stopped(stream_id):
                     break
                 await self._redis.rpush(buf_key, chunk)
@@ -125,6 +126,9 @@ class ResumableStream:
                 await self._redis.expire(state_key, self._ttl)
                 await self._redis.publish(channel, "1")
         finally:
+            aclose = getattr(agen, "aclose", None)
+            if aclose is not None:
+                await aclose()
             await self._redis.set(state_key, "DONE", ex=self._ttl)
             await self._redis.expire(buf_key, self._ttl)
             await self._redis.publish(channel, "done")
