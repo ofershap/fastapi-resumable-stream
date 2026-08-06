@@ -99,11 +99,65 @@ On the client: keep a running count of chunks received, and on reconnect call `G
 - **Disconnect isn't cancel.** A dropped HTTP connection stops a consumer, not the producer. Call `stop_conversation_stream()` to actually cancel generation (e.g. a user-pressed stop button).
 - **`ActiveStreamRegistry`** maps a `conversation_id` to whatever `stream_id` is currently running, so your resume/stop endpoints don't need the client to remember stream IDs across page loads.
 
+## Framework recipes
+
+The core only cares about `AsyncIterator[str]` — it doesn't know or care what's inside a chunk. That means wiring up a specific agent framework or frontend wire protocol is a thin adapter, not a rewrite.
+
+### LangChain
+
+```python
+from fastapi_resumable_stream.adapters import from_langchain_events
+
+producer = lambda: from_langchain_events(chain.astream_events(inputs, version="v2"))
+```
+
+Filters `astream_events()` down to `on_chat_model_stream` token deltas.
+
+### CrewAI
+
+```python
+from fastapi_resumable_stream.adapters import from_crewai_stream
+
+async def producer():
+    streaming = await crew.akickoff(inputs=inputs)
+    async for chunk in from_crewai_stream(streaming):
+        yield chunk
+```
+
+> As of CrewAI's current release, `CrewStreamingOutput` has no `aclose()`/`cancel()` ([crewAIInc/crewAI#5312](https://github.com/crewAIInc/crewAI/issues/5312)). `stop_conversation_stream()` will correctly stop relaying chunks to your client, but the underlying crew run keeps consuming tokens/compute until CrewAI ships that fix.
+
+### AG-UI protocol
+
+```python
+from fastapi_resumable_stream.adapters import to_ag_ui_text_message
+
+producer = lambda: to_ag_ui_text_message(my_token_producer())
+```
+
+Wraps a plain token stream in the `TEXT_MESSAGE_START` / `TEXT_MESSAGE_CONTENT` / `TEXT_MESSAGE_END` triad ([AG-UI events spec](https://docs.ag-ui.com/concepts/events)). Zero-dependency — hand-encodes the JSON directly rather than pinning to the `ag-ui-protocol` package.
+
+### Vercel AI SDK (`useChat`)
+
+```python
+from fastapi_resumable_stream.adapters import VERCEL_STREAM_HEADERS, to_vercel_ui_message_stream
+
+@app.post("/chat/{conversation_id}/stream")
+async def start_stream(conversation_id: str, prompt: str):
+    stream_id = f"{conversation_id}:{prompt_hash(prompt)}"
+    return await start_conversation_stream(
+        stream, registry, stop, conversation_id, stream_id,
+        producer=lambda: to_vercel_ui_message_stream(my_token_producer()),
+        extra_headers=VERCEL_STREAM_HEADERS,
+    )
+```
+
+Targets the current (AI SDK v7-era) UI Message Stream Protocol: `start` → `text-start` → `text-delta`* → `text-end` → `finish` → `[DONE]`. This wire format has changed across AI SDK v4/v5/v6/v7 — if `useChat` stops parsing the stream after a Vercel upgrade, check the [stream protocol docs](https://ai-sdk.dev/docs/ai-sdk-ui/stream-protocol) for the current event shape.
+
 ## API
 
 ### `ResumableStream(redis, *, prefix="fastapi-resumable-stream", ttl=3600, poll_interval=0.05)`
 
-- `start(stream_id, producer) -> AsyncIterator[str]` — starts (or attaches to) a stream, yielding chunks from the beginning.
+- `await start(stream_id, producer) -> AsyncIterator[str]` — starts (or attaches to) a stream, returning an iterator of chunks from the beginning. Marks the stream active and launches the producer *before* returning, so it isn't at the mercy of whether the result ever gets iterated.
 - `resume(stream_id, *, after=0) -> AsyncIterator[str] | None` — `None` if the stream doesn't exist; otherwise yields chunks from index `after` onward, live if still active.
 - `status(stream_id) -> Literal["missing", "active", "done"]`
 - `close()` — cancels any producer tasks owned by this instance (call on shutdown).
@@ -122,10 +176,18 @@ On the client: keep a running count of chunks received, and on reconnect call `G
 
 ### FastAPI helpers
 
-- `streaming_response(iterator) -> StreamingResponse` — wraps an async iterator with the right SSE headers.
-- `start_conversation_stream(stream, registry, stop, conversation_id, stream_id, producer) -> StreamingResponse`
+- `streaming_response(iterator, *, extra_headers=None) -> StreamingResponse` — wraps an async iterator with the right SSE headers.
+- `start_conversation_stream(stream, registry, stop, conversation_id, stream_id, producer, *, extra_headers=None) -> StreamingResponse`
 - `resume_conversation_stream(stream, registry, conversation_id, *, after=0) -> AsyncIterator[str] | None`
 - `stop_conversation_stream(registry, stop, conversation_id) -> bool`
+
+### `fastapi_resumable_stream.adapters`
+
+- `from_langchain_events(events) -> AsyncIterator[str]`
+- `from_crewai_stream(streaming) -> AsyncIterator[str]`
+- `to_ag_ui_text_message(tokens, *, message_id=None, role="assistant") -> AsyncIterator[str]`
+- `to_vercel_ui_message_stream(tokens, *, message_id=None, text_id=None) -> AsyncIterator[str]`
+- `VERCEL_STREAM_HEADERS` — `{"x-vercel-ai-ui-message-stream": "v1"}`, pass as `extra_headers` to `streaming_response`/`start_conversation_stream`.
 
 ## License
 

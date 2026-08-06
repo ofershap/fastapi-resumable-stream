@@ -12,21 +12,24 @@ except ImportError:  # pragma: no cover
     StreamingResponse = None  # type: ignore[misc, assignment]
 
 
-def streaming_response(iterator: AsyncIterator[str]) -> StreamingResponse:
+def streaming_response(
+    iterator: AsyncIterator[str],
+    *,
+    extra_headers: dict[str, str] | None = None,
+) -> StreamingResponse:
     if StreamingResponse is None:
         raise ImportError(
             "fastapi is required for streaming_response. "
             "Install with: pip install fastapi-resumable-stream[fastapi]"
         )
-    return StreamingResponse(
-        iterator,
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
+    headers = {
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "X-Accel-Buffering": "no",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    return StreamingResponse(iterator, media_type="text/event-stream", headers=headers)
 
 
 async def start_conversation_stream(
@@ -36,10 +39,14 @@ async def start_conversation_stream(
     conversation_id: str,
     stream_id: str,
     producer: Callable[[], AsyncIterator[str]],
+    *,
+    extra_headers: dict[str, str] | None = None,
 ) -> StreamingResponse:
     await stop.clear(stream_id)
     await registry.set_active(conversation_id, stream_id)
-    return streaming_response(await ctx.start(stream_id, producer))
+    return streaming_response(
+        await ctx.start(stream_id, producer), extra_headers=extra_headers
+    )
 
 
 async def resume_conversation_stream(

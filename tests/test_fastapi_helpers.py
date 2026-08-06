@@ -66,3 +66,28 @@ def test_streaming_response_sets_sse_headers():
     response = streaming_response(gen())
     assert response.media_type == "text/event-stream"
     assert response.headers["Cache-Control"] == "no-cache"
+
+
+def test_streaming_response_merges_extra_headers():
+    async def gen():
+        yield "x"
+
+    response = streaming_response(
+        gen(), extra_headers={"x-vercel-ai-ui-message-stream": "v1"}
+    )
+    assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    assert response.headers["Cache-Control"] == "no-cache"
+
+
+@pytest.mark.asyncio
+async def test_start_conversation_stream_forwards_extra_headers(stream, registry, stop):
+    response = await start_conversation_stream(
+        stream,
+        registry,
+        stop,
+        "conv-4",
+        "stream-4",
+        fast_producer,
+        extra_headers={"x-vercel-ai-ui-message-stream": "v1"},
+    )
+    assert response.headers["x-vercel-ai-ui-message-stream"] == "v1"
